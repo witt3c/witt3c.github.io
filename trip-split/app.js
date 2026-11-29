@@ -69,9 +69,9 @@ function show(state) {
   const name=id=>members.find(m=>m.id===id).name;
   $("items").replaceChildren();
   if (!expenses.length) $("items").append(el("p","還沒有代墊紀錄。點「記一筆」登記第一筆費用。"));
-  for (const e of [...expenses].reverse().sort((a,b)=>(b.date||"").localeCompare(a.date||"") || (b.created||0)-(a.created||0))) {
+  for (const e of [...expenses].reverse().sort((a,b)=>(b.date||"").localeCompare(a.date||"") || (b.hour??-1)-(a.hour??-1) || (b.created||0)-(a.created||0))) {
     const row=el("div","","row"), info=el("div","");
-    info.append(el("small",e.date||"日期未填"),el("b",e.item),el("small",name(e.payer)+" 代墊 · "+e.people.map(name).join("、")+" 分攤"));
+    info.append(el("small",[(e.date||"日期未填"),e.hour==null?"時間未填":String(e.hour).padStart(2,"0")+" 時"].join(" · ")),el("b",e.item),el("small",name(e.payer)+" 代墊 · "+e.people.map(name).join("、")+" 分攤"));
     const btn=el("button","編輯","link"); btn.onclick=()=>editor(e);
     row.append(info,el("b",cash(e.amount),"amt"),btn); $("items").append(row);
   }
@@ -174,6 +174,7 @@ async function route() {
       const ids=new Set(book.members.map(m=>m.id));
       if(ids.size!==book.members.length || book.members.some(m=>!validId(m.id)||!validText(m.name,20))) throw Error();
       for(const e of book.expenses) {
+        if(e.hour!=null && (!Number.isInteger(e.hour)||e.hour<0||e.hour>23)) throw Error();
         if(!validId(e.id)||!validText(e.item,80)||!Number.isSafeInteger(e.amount)||e.amount<1||e.amount>99999999||
           !ids.has(e.payer)||!Array.isArray(e.people)||!e.people.length||e.people.some(i=>!ids.has(i))||
           new Set(e.people).size!==e.people.length||(e.updated!==undefined&&!Number.isSafeInteger(e.updated))) throw Error();
@@ -246,11 +247,13 @@ function editor(entry) {
   const now=new Date();
   f.spentDate.value=entry ? entry.date||"" : [now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),String(now.getDate()).padStart(2,"0")].join("-");
   f.spentDate.required=!entry || !!entry.date;
+  f.spentHour.value=entry ? String(entry.hour??"") : String(now.getHours());
+  f.spentHour.required=!entry || entry.hour!=null;
   $("editor").showModal();
 }
 function same(a,b) {
   return a && b && a.id===b.id && a.item===b.item && a.amount===b.amount && a.payer===b.payer &&
-    (a.date||"")===(b.date||"") && a.people.join()===b.people.join();
+    (a.date||"")===(b.date||"") && (a.hour??null)===(b.hour??null) && a.people.join()===b.people.join();
 }
 $("removeExpense").onclick=async()=>{
   const original=edit;
@@ -269,7 +272,7 @@ $("removeExpense").onclick=async()=>{
 submit("expense",async f=>{
   if (editingKey!==key) throw Error("請重新開啟這筆代墊。");
   const original=edit;
-  const value={date:f.spentDate.value,created:original ? original.created||0 : Date.now(),updated:Date.now(),id:original?.id||f.dataset.draft,item:f.item.value.trim(),amount:Number(f.amount.value),payer:f.payer.value,
+  const value={date:f.spentDate.value,hour:f.spentHour.value==="" ? null : Number(f.spentHour.value),created:original ? original.created||0 : Date.now(),updated:Date.now(),id:original?.id||f.dataset.draft,item:f.item.value.trim(),amount:Number(f.amount.value),payer:f.payer.value,
     people:[...$("people").querySelectorAll("input:checked")].map(b=>b.value)};
   if (!value.item||!value.people.length||!Number.isSafeInteger(value.amount)||value.amount<1||value.amount>99999999) throw Error("請填寫品項、正整數金額，並至少勾選一位分攤者。");
   await change(book=>{
