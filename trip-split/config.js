@@ -1,2 +1,4 @@
-// 多人模式請填入 Supabase 專案的公開設定。
-window.TRIP_CONFIG = { url: "", publishableKey: "" };
+window.TRIP_CONFIG = {
+  "url": "https://hefykmyambocjznqicoj.supabase.co",
+  "publishableKey": "sb_publishable_i7QUeaA9UKtOzLrqurgc-A_IS2gFoce"
+};
