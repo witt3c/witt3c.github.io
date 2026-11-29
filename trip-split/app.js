@@ -86,17 +86,46 @@ function show(state) {
     row.append(info,el("b",m.net===0?"已平衡":(m.net>0?"應收 ":"應付 ")+cash(Math.abs(m.net))));$("balances").append(row);
   }
 }
+function mergeBook(merged,book) {
+        for (const m of book.members) if (!merged.members.some(x=>x.id===m.id)) merged.members.push(m);
+        for (const e of book.expenses) {
+          const i=merged.expenses.findIndex(x=>x.id===e.id);
+          if(i<0) merged.expenses.push(e);
+          else if((e.updated||0)>(merged.expenses[i].updated||0)) merged.expenses[i]=e;
+        }
+}
+
+// Import each browser's legacy data into the same shared book.
+// Retry a version conflict so simultaneous first opens preserve both copies.
+async function loadBook(id) {
+  const local=online && read("trip-book-"+id,null);
+  if (!local) return rpc(id);
+  for (let attempt=0;attempt<6;attempt++) {
+    const remote=await rpc(id);
+    const merged=remote ? structuredClone(remote.book) : local.book;
+    if(remote) {
+      mergeBook(merged,local.book);
+      if(JSON.stringify(merged)===JSON.stringify(remote.book)) return remote;
+    }
+    const result=await rpc(id,remote?.version||0,merged);
+    if(!result.conflict) return result;
+  }
+  throw Error("其他人正在更新帳本，請重新整理以合併舊資料。");
+}
 async function route() {
   key="";current=null;lastVersion=0;$("status").textContent="";
   if ($("editor").open) $("editor").close();
   $("room").hidden=true;$("start").hidden=false;
   const list=read(historyKey,[]);
+  if (online) for(const old of read("trip-index-local",[])) {
+    if(!list.some(recent=>recent.id===old.id)) list.push(old);
+  }
   $("history").hidden=!list.length;$("recent").replaceChildren();
   for (const i of list) {
     const b=el("button",i.title,"link"); b.onclick=()=>openBook(i.id);$("recent").append(b);
   }
   if (!location.hash) return;
-  if (!online && location.hash.startsWith("#share=")) {
+  if (location.hash.startsWith("#share=")) {
     try {
       const [id, packed] = location.hash.slice(7).split(".");
       if (!/^[0-9a-f]{64}$/.test(id) || packed.length>100000) throw Error();
@@ -114,28 +143,24 @@ async function route() {
       const stored=read("trip-book-"+id,null);
       if(stored) {
         const merged=stored.book;
-        for (const m of book.members) if (!merged.members.some(x=>x.id===m.id)) merged.members.push(m);
-        for (const e of book.expenses) {
-          const i=merged.expenses.findIndex(x=>x.id===e.id);
-          if(i<0) merged.expenses.push(e);
-          else if((e.updated||0)>(merged.expenses[i].updated||0)) merged.expenses[i]=e;
-        }
+        mergeBook(merged,book);
         save("trip-book-"+id,{version:stored.version+1,book:merged});
       } else save("trip-book-"+id,{version:1,book});
       history.replaceState(null,"","#local="+id);
       await route();
       if (!localStorage.getItem("me-"+id)) page("members");
-      message("已匯入並合併帳本。記完後，請把更新連結貼回群組。");
+      if(current) message(online?"已合併到共用帳本，之後會自動同步。":"已匯入並合併帳本。記完後，請把更新連結貼回群組。");
     } catch {message("無法匯入，請重新複製完整的帳本連結。");}
     return;
   }
   const match=location.hash.match(/^#(trip|local)=([0-9a-f]{64})$/);
-  if (!match || (match[1]==="trip")!==online) return message("此連結與目前帳本模式不符，請確認網址及多人設定。");
+  if (!match || (match[1]==="trip" && !online)) return message("此連結與目前帳本模式不符，請確認網址及多人設定。");
   const target=key=match[2];
   try {
-    const state=await rpc(target);
+    const state=await loadBook(target);
     if (target!==key) return;
     if (!state) throw Error("找不到這趟旅程。請確認連結；單機帳本只能在原瀏覽器開啟。");
+    if(online && match[1]==="local") history.replaceState(null,"","#trip="+target);
     remember(target,state.book.title);show(state);page(online&&!localStorage.getItem("me-"+key)?"members":"list");
   } catch(e) {if(target===key) message(e);}
 }
