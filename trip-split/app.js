@@ -63,17 +63,28 @@ function show(state) {
   const summary=summarize(current);
   $("start").hidden=true; $("history").hidden=true; $("room").hidden=false;
   $("title").textContent=title; $("sum").textContent=cash(summary.total);
-  $("stats").textContent=members.length+" 位同行・"+expenses.length+" 筆代墊";
+  const active=members.filter(m=>!m.removed);
+  $("add").disabled=!active.length;
+  $("stats").textContent=active.length+" 位同行・"+expenses.length+" 筆代墊";
   const name=id=>members.find(m=>m.id===id).name;
   $("items").replaceChildren();
   if (!expenses.length) $("items").append(el("p","還沒有代墊紀錄。點「記一筆」登記第一筆費用。"));
-  for (const e of [...expenses].reverse()) {
+  for (const e of [...expenses].reverse().sort((a,b)=>(b.date||"").localeCompare(a.date||"") || (b.created||0)-(a.created||0))) {
     const row=el("div","","row"), info=el("div","");
-    info.append(el("b",e.item),el("small",name(e.payer)+" 代墊 · "+e.people.map(name).join("、")+" 分攤"));
+    info.append(el("small",e.date||"日期未填"),el("b",e.item),el("small",name(e.payer)+" 代墊 · "+e.people.map(name).join("、")+" 分攤"));
     const btn=el("button","編輯","link"); btn.onclick=()=>editor(e);
     row.append(info,el("b",cash(e.amount),"amt"),btn); $("items").append(row);
   }
-  $("names").replaceChildren(...members.map(m=>el("span",m.name,"tag")));
+  $("names").replaceChildren();
+  for (const m of active) {
+    const row=el("div","","row"), buttons=el("div","","actions");
+    const rename=el("button","編輯","secondary"), remove=el("button","刪除","danger");
+    rename.onclick=()=>manageMember(m,false);
+    remove.onclick=()=>manageMember(m,true);
+    buttons.append(rename,remove);
+    row.append(el("b",m.name),buttons);
+    $("names").append(row);
+  }
   $("transfers").replaceChildren();
   if (!summary.transfers.length) $("transfers").append(el("p",expenses.length?"已平衡，大家無須互相轉帳。":"登記代墊後，這裡會列出轉帳對象與金額。"));
   for (const t of summary.transfers) {
@@ -81,14 +92,41 @@ function show(state) {
   }
   $("balances").replaceChildren();
   for (const m of summary.members) {
+    if(m.removed && !expenses.some(e=>e.payer===m.id || e.people.includes(m.id))) continue;
     const row=el("div","","row"), info=el("div","");
-    info.append(el("b",m.name),el("small","已代墊 "+cash(m.paid)+" · 應分攤 "+cash(m.share)));
+    info.append(el("b",m.name+(m.removed?"（已移除）":"")),el("small","已代墊 "+cash(m.paid)+" · 應分攤 "+cash(m.share)));
     row.append(info,el("b",m.net===0?"已平衡":(m.net>0?"應收 ":"應付 ")+cash(Math.abs(m.net))));$("balances").append(row);
   }
 }
+async function manageMember(member,remove) {
+  const name=remove ? member.name : prompt("編輯成員暱稱",member.name)?.trim();
+  if(remove && !confirm("從同行名單刪除「"+member.name+"」？已有的代墊和分攤會保留。")) return;
+  if(!remove && (name===undefined || name===member.name)) return;
+  try {
+    if(!name || name.length>20) throw Error("暱稱請填 1 到 20 個字。");
+    await change(book=>{
+      const m=book.members.find(x=>x.id===member.id);
+      if(!m || m.removed || m.name!==member.name) throw Error("成員資料已更新，請重新操作。");
+      if(!remove && book.members.some(x=>x.id!==m.id && !x.removed && x.name===name)) throw Error("已有同名成員。");
+      if(remove) m.removed=true;
+      else m.name=name;
+      m.updated=Date.now();
+    });
+  } catch(error){message(error);}
+}
 function mergeBook(merged,book) {
-        for (const m of book.members) if (!merged.members.some(x=>x.id===m.id)) merged.members.push(m);
+        const deleted=new Set([...(merged.deletedExpenses||[]),...(book.deletedExpenses||[])]);
+        if(deleted.size) {
+          merged.deletedExpenses=[...deleted];
+          merged.expenses=merged.expenses.filter(e=>!deleted.has(e.id));
+        }
+        for(const m of book.members) {
+          const i=merged.members.findIndex(x=>x.id===m.id);
+          if(i<0) merged.members.push(m);
+          else if(!merged.members[i].removed && (m.removed || (m.updated||0)>(merged.members[i].updated||0))) merged.members[i]=m;
+        }
         for (const e of book.expenses) {
+          if(deleted.has(e.id)) continue;
           const i=merged.expenses.findIndex(x=>x.id===e.id);
           if(i<0) merged.expenses.push(e);
           else if((e.updated||0)>(merged.expenses[i].updated||0)) merged.expenses[i]=e;
@@ -184,7 +222,7 @@ submit("join",async f=>{
   const name=f.person.value.trim(), id=uid(),target=key;
   if (!name) throw Error("請填寫暱稱。");
   await change(book=>{
-    if (book.members.some(m=>m.name===name)) throw Error("已有同名成員，請換個稱呼。");
+    if (book.members.some(m=>!m.removed && m.name===name)) throw Error("已有同名成員，請換個稱呼。");
     book.members.push({name,id});
   });
   if (!localStorage.getItem("me-"+target)) localStorage.setItem("me-"+target,id);f.reset();page("list");
@@ -196,23 +234,50 @@ function editor(entry) {
   f.item.value=entry?.item||"";f.amount.value=entry?.amount||"";
   f.payer.replaceChildren();$("people").replaceChildren();
   for (const m of current.members) {
-    f.payer.add(new Option(m.name,m.id));
+    if(m.removed && entry?.payer!==m.id && !entry?.people.includes(m.id)) continue;
+    if(!m.removed || entry?.payer===m.id) f.payer.add(new Option(m.name,m.id));
+    if(m.removed && !entry?.people.includes(m.id)) continue;
     const label=el("label",""), box=document.createElement("input");
     box.type="checkbox";box.value=m.id;box.checked=entry?entry.people.includes(m.id):true;
     label.append(box,document.createTextNode(m.name));$("people").append(label);
   }
-  f.payer.value=entry?.payer||localStorage.getItem("me-"+key)||current.members[0].id;
+  const me=localStorage.getItem("me-"+key);
+  f.payer.value=entry?.payer||current.members.find(m=>!m.removed && m.id===me)?.id||f.payer.options[0]?.value||"";
+  const now=new Date();
+  f.spentDate.value=entry ? entry.date||"" : [now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),String(now.getDate()).padStart(2,"0")].join("-");
+  f.spentDate.required=!entry || !!entry.date;
   $("editor").showModal();
 }
+function same(a,b) {
+  return a && b && a.id===b.id && a.item===b.item && a.amount===b.amount && a.payer===b.payer &&
+    (a.date||"")===(b.date||"") && a.people.join()===b.people.join();
+}
+$("removeExpense").onclick=async()=>{
+  const original=edit;
+  if(!confirm(original?"刪除「"+original.item+"」並重新計算分帳？":"捨棄這筆尚未儲存的代墊？")) return;
+  try {
+    if(original) await change(book=>{
+      const row=book.expenses.find(e=>e.id===original.id);
+      if(!row) return;
+      if(!same(row,original)) throw Error("這筆代墊已更新，請關閉後重新確認。");
+      book.expenses=book.expenses.filter(e=>e.id!==original.id);
+      (book.deletedExpenses??=[]).push(original.id);
+    });
+    $("editor").close();
+  } catch(error){$("formError").textContent=error.message;}
+};
 submit("expense",async f=>{
   if (editingKey!==key) throw Error("請重新開啟這筆代墊。");
   const original=edit;
-  const value={updated:Date.now(),id:original?.id||f.dataset.draft,item:f.item.value.trim(),amount:Number(f.amount.value),payer:f.payer.value,
+  const value={date:f.spentDate.value,created:original ? original.created||0 : Date.now(),updated:Date.now(),id:original?.id||f.dataset.draft,item:f.item.value.trim(),amount:Number(f.amount.value),payer:f.payer.value,
     people:[...$("people").querySelectorAll("input:checked")].map(b=>b.value)};
   if (!value.item||!value.people.length||!Number.isSafeInteger(value.amount)||value.amount<1||value.amount>99999999) throw Error("請填寫品項、正整數金額，並至少勾選一位分攤者。");
   await change(book=>{
     const i=book.expenses.findIndex(e=>e.id===value.id);
-    const same=(a,b)=>a&&b&&a.id===b.id&&a.item===b.item&&a.amount===b.amount&&a.payer===b.payer&&a.people.join()===b.people.join();
+    if(book.deletedExpenses?.includes(value.id)) throw Error("這筆代墊已被刪除。");
+    const available=id=>book.members.some(m=>m.id===id && !m.removed);
+    if((!available(value.payer) && original?.payer!==value.payer) ||
+       value.people.some(id=>!available(id) && !original?.people.includes(id))) throw Error("成員名單已更新，請重新開啟代墊。");
     if (same(book.expenses[i],value)) return;
     if (original&&!same(book.expenses[i],original)) throw Error("這筆已被更新，請關閉後重新開啟編輯。");
     if (i===-1) book.expenses.push(value);else book.expenses[i]=value;
