@@ -10,3 +10,5 @@
 @media(max-width:660px){
   .expense-day .row>div{flex-basis:100%}
 }
+
+.payment-line{padding:12px 0;border-bottom:1px solid #e4e9e2}.payment-line .row{padding:0;border:0}.payment-actions{display:flex;gap:12px;align-items:center;margin-top:6px;flex-wrap:wrap}.payment-actions button{font-size:14px;padding:5px 10px}.payment-actions small{color:#406454}

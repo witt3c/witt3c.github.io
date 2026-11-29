@@ -38,6 +38,7 @@ async function change(apply) {
     const old = await rpc(target);
     if (!old) throw Error("找不到旅程，請確認邀請連結。");
     apply(old.book);
+    prunePaymentNotes(old.book);
     const next = await rpc(target,old.version,old.book);
     if (!next.conflict) {
       if (target===key) show(next);
@@ -80,6 +81,13 @@ function show(state) {
     }
     const row=el("div","","row"), info=el("div","");
     info.append(el("small",e.hour==null?"時間未填":String(e.hour).padStart(2,"0")+" 時"),el("b",e.item),el("small",name(e.payer)+" 代墊 · "+e.people.map(name).join("、")+" 分攤"));
+    const shares=expenseShares(e);
+    const base=Math.floor(e.amount/shares.length);
+    const extra=shares.filter(x=>x.amount>base);
+    const detail=extra.length
+      ? (shares.length-extra.length)+" 人各 "+cash(base)+"，"+extra.map(x=>name(x.id)).join("、")+" 各 "+cash(base+1)
+      : "每人 "+cash(base);
+    info.append(el("small",shares.length+" 人分攤 · "+detail));
     const btn=el("button","編輯","link"); btn.onclick=()=>editor(e);
     row.append(info,el("b",cash(e.amount),"amt"),btn); dayGroup.append(row);
   }
@@ -96,7 +104,16 @@ function show(state) {
   $("transfers").replaceChildren();
   if (!summary.transfers.length) $("transfers").append(el("p",expenses.length?"已平衡，大家無須互相轉帳。":"登記代墊後，這裡會列出轉帳對象與金額。"));
   for (const t of summary.transfers) {
-    const row=el("div","","row");row.append(el("b",t.from+" 付給 "+t.to),el("b",cash(t.amount),"amt"));$("transfers").append(row);
+    const line=el("div","","payment-line"), row=el("div","","row");
+    row.append(el("b",t.from+" 付給 "+t.to),el("b",cash(t.amount),"amt"));
+    const note=current.paymentNotes?.[transferKey(t)];
+    const actions=el("div","","payment-actions");
+    const status=el("small",note?.by?"已付款 · "+(members.find(m=>m.id===note.by)?.name||note.name)+" 確認":"尚未確認");
+    const button=el("button",note?.by?"撤銷確認":"確認已付款","secondary");
+    button.onclick=()=>paymentDialog(t,note);
+    actions.append(status,button);
+    line.append(row,actions);
+    $("transfers").append(line);
   }
   $("balances").replaceChildren();
   for (const m of summary.members) {
@@ -139,6 +156,13 @@ function mergeBook(merged,book) {
           if(i<0) merged.expenses.push(e);
           else if((e.updated||0)>(merged.expenses[i].updated||0)) merged.expenses[i]=e;
         }
+        if(!online && book.paymentNotes) {
+          const notes=merged.paymentNotes??={};
+          for(const [k,n] of Object.entries(book.paymentNotes)) {
+            if(Number.isSafeInteger(n?.updated) && n.updated>(notes[k]?.updated||0)) notes[k]=n;
+          }
+        }
+        prunePaymentNotes(merged);
 }
 
 // Import each browser's legacy data into the same shared book.
@@ -160,6 +184,7 @@ async function loadBook(id) {
 }
 async function route() {
   key="";current=null;lastVersion=0;$("status").textContent="";
+  if ($("paymentDialog").open) $("paymentDialog").close();
   if ($("editor").open) $("editor").close();
   $("room").hidden=true;$("start").hidden=false;
   const list=read(historyKey,[]);
@@ -215,7 +240,7 @@ function submit(id,action) {
   $(id).onsubmit=async event=>{
     event.preventDefault();const form=event.currentTarget,button=form.querySelector("button:not([type=button])");
     if (button.disabled) return;
-    button.disabled=true;const output=id==="expense"?$("formError"):$("status");output.textContent="";
+    button.disabled=true;const output=id==="expense"?$("formError"):id==="paymentForm"?$("paymentError"):$("status");output.textContent="";
     try {await action(form);} catch(e){output.textContent=e.message;} finally {button.disabled=false;}
   };
 }
@@ -235,6 +260,35 @@ submit("join",async f=>{
     book.members.push({name,id});
   });
   if (!localStorage.getItem("me-"+target)) localStorage.setItem("me-"+target,id);f.reset();page("list");
+});
+let pendingPayment=null;
+function paymentDialog(t,note) {
+  pendingPayment={t,note,trip:key};
+  const members=current.members.filter(m=>!m.removed || m.id===t.fromId || m.id===t.toId);
+  const f=$("paymentForm");
+  f.actor.replaceChildren(new Option("請選擇同行成員",""));
+  for(const m of members) f.actor.add(new Option(m.name,m.id));
+  f.actor.value=members.find(m=>m.id===localStorage.getItem("me-"+key))?.id||"";
+  $("paymentTitle").textContent=note?.by?"撤銷付款確認":"確認已付款";
+  $("paymentSummary").textContent=t.from+" 付給 "+t.to+" · "+cash(t.amount);
+  $("paymentError").textContent="";
+  $("paymentDialog").showModal();
+}
+$("cancelPayment").onclick=()=>$("paymentDialog").close();
+submit("paymentForm",async f=>{
+  const {t,note,trip}=pendingPayment;
+  const actor=f.actor.value;
+  if(key!==trip) throw Error("請重新開啟帳本。");
+  await change(book=>{
+    const k=transferKey(t);
+    if(!summarize(book).transfers.some(row=>transferKey(row)===k)) throw Error("建議轉帳已更新，請關閉後重新確認。");
+    const notes=book.paymentNotes??={};
+    if((notes[k]?.updated||0)!==(note?.updated||0)) throw Error("付款註記已更新，請關閉後重新確認。");
+    const m=book.members.find(member=>member.id===actor);
+    if(!m || (m.removed && m.id!==t.fromId && m.id!==t.toId)) throw Error("請選擇有效的確認者。");
+    notes[k]={by:note?.by?null:m.id,name:m.name,updated:Math.max(Date.now(),(note?.updated||0)+1)};
+  });
+  $("paymentDialog").close();
 });
 function editor(entry) {
   edit=entry?structuredClone(entry):null;editingKey=key;
