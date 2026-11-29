@@ -5,8 +5,12 @@ function summarize(book) {
     total += e.amount;
     rows.get(e.payer).paid += e.amount;
     const base = Math.floor(e.amount / e.people.length);
-    const remainder = e.amount % e.people.length;
-    e.people.forEach((id, i) => { rows.get(id).share += base + Number(i < remainder); });
+    let remainder = e.amount % e.people.length;
+    for (const id of e.people) {
+      const extra = id !== e.payer && remainder > 0 ? 1 : 0;
+      rows.get(id).share += base + extra;
+      remainder -= extra;
+    }
   }
   const members = [...rows.values()].map(m => ({...m, net: m.paid - m.share}));
   const creditors = members.filter(m => m.net > 0).map(m => ({...m}));

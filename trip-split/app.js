@@ -69,11 +69,19 @@ function show(state) {
   const name=id=>members.find(m=>m.id===id).name;
   $("items").replaceChildren();
   if (!expenses.length) $("items").append(el("p","還沒有代墊紀錄。點「記一筆」登記第一筆費用。"));
+  let dayGroup, previousDate;
   for (const e of [...expenses].reverse().sort((a,b)=>(b.date||"").localeCompare(a.date||"") || (b.hour??-1)-(a.hour??-1) || (b.created||0)-(a.created||0))) {
+    const date=e.date||"日期未填";
+    if(date!==previousDate) {
+      dayGroup=el("section","","expense-day");
+      dayGroup.append(el("h3",date));
+      $("items").append(dayGroup);
+      previousDate=date;
+    }
     const row=el("div","","row"), info=el("div","");
-    info.append(el("small",[(e.date||"日期未填"),e.hour==null?"時間未填":String(e.hour).padStart(2,"0")+" 時"].join(" · ")),el("b",e.item),el("small",name(e.payer)+" 代墊 · "+e.people.map(name).join("、")+" 分攤"));
+    info.append(el("small",e.hour==null?"時間未填":String(e.hour).padStart(2,"0")+" 時"),el("b",e.item),el("small",name(e.payer)+" 代墊 · "+e.people.map(name).join("、")+" 分攤"));
     const btn=el("button","編輯","link"); btn.onclick=()=>editor(e);
-    row.append(info,el("b",cash(e.amount),"amt"),btn); $("items").append(row);
+    row.append(info,el("b",cash(e.amount),"amt"),btn); dayGroup.append(row);
   }
   $("names").replaceChildren();
   for (const m of active) {
